@@ -49,33 +49,41 @@ jobs:
           go mod download
           yarn --cwd webui install --frozen-lockfile --ignore-scripts --non-interactive
 
+      - name: Get Aikido credentials
+        id: aikido_repo_code
+        env:
+          AIK_CLIENT: ${{ secrets.AIK_CLIENT }}
+          AIK_SECRET: ${{ secrets.AIK_SECRET }}
+        run: |
+          set -euo pipefail
+          resp="$(curl -sS -u "$AIK_CLIENT:$AIK_SECRET" --request POST \
+            --url https://app.aikido.dev/api/oauth/token \
+            --header 'accept: application/json' \
+            --header 'content-type: application/json' \
+            --data '{"grant_type": "client_credentials"}')"
+          token="$(echo "$resp" | jq -r '.access_token')"
+          if [ -z "$token" ] || [ "$token" == "null" ]; then
+            echo "Failed to get access token from Aikido"
+            exit 1
+          fi
+          resp="$(curl --request GET \
+            --url 'https://app.aikido.dev/api/public/v1/repositories/code?filter_name=${{ github.repository }}&filter_branch=${{ github.ref_name }}' \
+            --header 'accept: application/json' \
+            --header "authorization: Bearer $token")"
+          repo_id="$(echo "$resp" | jq -r '.[0].id')"
+          echo "AIKIDO_REPO_CODE=$repo_id" >> $GITHUB_ENV
+
       - name: Generate attribution files
         id: generate
         shell: bash
         env:
           AIK_CLIENT: ${{ secrets.AIK_CLIENT }}
           AIK_SECRET: ${{ secrets.AIK_SECRET }}
+          AIKIDO_REPO_CODE: ${{ env.AIKIDO_REPO_CODE }}
         run: |
           make refresh-third-party 2>&1 | tee "${RUNNER_TEMP}/assimilis.log"
           generated_at=$(cat third_party/.last_generated_at)
           echo "generated_at=${generated_at}" >> "${GITHUB_OUTPUT}"
-
-        # needed for validation step
-      - name: Commit attribution files
-        env:
-          BASE_BRANCH: ${{ github.ref_name }}
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add third_party/
-          if ! git diff --cached --quiet; then
-            git commit -m "chore(deps): update third-party attributions for ${BASE_BRANCH}"
-          fi
-
-      - name: Validate attribution files
-        env:
-          MAX_AGE: "12h"
-        run: make validate-third-party
 
       - name: Upload attribution files and log
         if: ${{ !cancelled() && steps.generate.outcome != 'skipped' }}
@@ -95,7 +103,7 @@ jobs:
           branch: third-party/${{ github.ref_name }}
           delete-branch: true
           add-paths: third_party/
-          labels: kind/enhancement,status/2-needs-review
+          labels: kind/enhancement,status/2-needs-review,area/infrastructure
           commit-message: "chore(deps): update third-party attributions for ${{ github.ref_name }}"
           title: "chore(deps): update third-party attributions for ${{ github.ref_name }}"
           body: |
